@@ -1107,23 +1107,31 @@ def _steel_water_model():
 
 
 def _capture_generation_settings(
-        monkeypatch, model, *args, return_particle_type=False, **kwargs):
+        monkeypatch, model, *args, return_particle_type=False,
+        return_extra_mgxs_types=False, **kwargs):
     """Return the Settings of the MGXS generation run by capturing the
     generation model just before transport would start."""
     captured = {}
 
     def fake_auto_generate(gen_model, groups, correction, directory,
-                           particle_type=openmc.ParticleType.NEUTRON):
+                           particle_type=openmc.ParticleType.NEUTRON,
+                           extra_mgxs_types=None):
         captured['settings'] = gen_model.settings
         captured['particle_type'] = particle_type
+        captured['extra_mgxs_types'] = extra_mgxs_types
         raise _GenerationCaptured()
 
     monkeypatch.setattr(openmc.Model, '_auto_generate_mgxs_lib',
                         fake_auto_generate)
     with pytest.raises(_GenerationCaptured):
         model.convert_to_multigroup(*args, **kwargs)
+    if return_particle_type and return_extra_mgxs_types:
+        return (captured['settings'], captured['particle_type'],
+                captured['extra_mgxs_types'])
     if return_particle_type:
         return captured['settings'], captured['particle_type']
+    if return_extra_mgxs_types:
+        return captured['settings'], captured['extra_mgxs_types']
     return captured['settings']
 
 
@@ -1225,6 +1233,40 @@ def test_convert_to_multigroup_validation(run_in_tmpdir):
         model.convert_to_multigroup(
             temperature_settings={'method': 'interpolation'},
             temperature={'method': 'interpolation'})
+
+
+@pytest.mark.parametrize(
+    'method', ['material_wise', 'stochastic_slab', 'infinite_medium'])
+def test_convert_to_multigroup_extra_mgxs_types(
+        method, run_in_tmpdir, monkeypatch):
+    model = _steel_water_model()
+    _, extra = _capture_generation_settings(
+        monkeypatch, model, method=method,
+        extra_mgxs_types=['(n,Xt)', '(n,2n) matrix', '(n,Xt)'],
+        return_extra_mgxs_types=True)
+    assert extra == ('(n,Xt)', '(n,2n) matrix')
+
+
+def test_convert_to_multigroup_extra_mgxs_types_validation(run_in_tmpdir):
+    model = _steel_water_model()
+    model.settings.run_mode = 'fixed source'
+    model.settings.source = openmc.IndependentSource(space=openmc.stats.Point())
+
+    with pytest.raises(ValueError, match='extra_mgxs_type'):
+        model.convert_to_multigroup(extra_mgxs_types=['total'])
+    with pytest.raises(ValueError, match='extra_mgxs_type'):
+        model.convert_to_multigroup(extra_mgxs_types=['not-a-reaction'])
+    with pytest.raises(TypeError, match='iterable of strings'):
+        model.convert_to_multigroup(extra_mgxs_types='(n,Xt)')
+    with pytest.raises(TypeError):
+        model.convert_to_multigroup(extra_mgxs_types=[1])
+
+    photon_model = _steel_water_model()
+    photon_model.settings.run_mode = 'fixed source'
+    photon_model.settings.source = openmc.IndependentSource(particle='photon')
+    with pytest.raises(ValueError, match='not supported for photon'):
+        photon_model.convert_to_multigroup(
+            particle_type='photon', extra_mgxs_types=['(n,Xt)'])
 
 
 def test_convert_to_multigroup_photon(run_in_tmpdir, monkeypatch):

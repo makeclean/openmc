@@ -1007,6 +1007,10 @@ class Library:
         object with nested temperature tables.  The temperature of each
         XSdata object will be left at the default value of 294K.
 
+        Arbitrary reaction types included in :attr:`Library.mgxs_types`
+        (such as ``"(n,Xt)"``) are stored in the XSdata object's
+        :attr:`~openmc.XSdata.reactions` mapping.
+
         Parameters
         ----------
         domain : openmc.Material or openmc.Cell or openmc.Universe or openmc.RegularMesh
@@ -1389,6 +1393,22 @@ class Library:
                                                nuclide=[nuclide],
                                                subdomain=subdomain)
 
+        # Store any additional arbitrary reaction cross sections requested in
+        # the MGXS types
+        core_types = openmc.mgxs.MGXS_TYPES + openmc.mgxs.MDGXS_TYPES
+        arbitrary_types = tuple(
+            mgxs_type for mgxs_type in (
+                openmc.mgxs.ARBITRARY_VECTOR_TYPES +
+                openmc.mgxs.ARBITRARY_MATRIX_TYPES)
+            if mgxs_type not in core_types)
+        for mgxs_type in self.mgxs_types:
+            if mgxs_type in arbitrary_types:
+                mymgxs = self.get_mgxs(domain, mgxs_type)
+                xsdata.set_reaction_mgxs(
+                    mgxs_type, mymgxs, temperature=temperature,
+                    nuclide=[nuclide], xs_type=xs_type,
+                    subdomain=subdomain)
+
         return xsdata
 
     def create_mg_library(self, xs_type='macro', xsdata_names=None,
@@ -1398,7 +1418,8 @@ class Library:
 
         Note that this library will not make use of nested temperature tables.
         Every dataset in the library will be treated as if it was at the same
-        default temperature.
+        default temperature. Arbitrary reaction types included in
+        :attr:`Library.mgxs_types` are also stored in the resulting library.
 
         Parameters
         ----------

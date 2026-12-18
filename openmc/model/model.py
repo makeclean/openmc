@@ -23,7 +23,7 @@ import openmc._xml as xml
 from openmc.dummy_comm import DummyCommunicator
 from openmc.executor import _process_CLI_arguments
 from openmc.checkvalue import (check_type, check_value, check_greater_than,
-                               check_length, PathLike)
+                               check_iterable_type, check_length, PathLike)
 from openmc.exceptions import InvalidIDError
 from openmc.plots import add_plot_params, _BASIS_INDICES, _id_map_to_rgb
 from openmc.utility_funcs import change_directory, set_xml_input_path
@@ -1950,12 +1950,38 @@ class Model:
             )
 
     @staticmethod
+    def _resolve_extra_mgxs_types(extra_mgxs_types):
+        """Validate and deduplicate additional arbitrary MGXS types."""
+        if extra_mgxs_types is None:
+            return ()
+
+        if isinstance(extra_mgxs_types, str):
+            raise TypeError('"extra_mgxs_types" must be an iterable of '
+                            'strings, not a string.')
+
+        check_iterable_type('extra_mgxs_types', extra_mgxs_types, str)
+
+        core_types = openmc.mgxs.MGXS_TYPES + openmc.mgxs.MDGXS_TYPES
+        valid_types = tuple(
+            mgxs_type for mgxs_type in (
+                openmc.mgxs.ARBITRARY_VECTOR_TYPES +
+                openmc.mgxs.ARBITRARY_MATRIX_TYPES)
+            if mgxs_type not in core_types)
+        resolved = []
+        for mgxs_type in extra_mgxs_types:
+            check_value('extra_mgxs_type', mgxs_type, valid_types)
+            if mgxs_type not in resolved:
+                resolved.append(mgxs_type)
+        return tuple(resolved)
+
+    @staticmethod
     def _auto_generate_mgxs_lib(
         model: openmc.model.Model,
         groups: openmc.mgxs.EnergyGroups,
         correction: str | None,
         directory: PathLike,
         particle_type: openmc.ParticleType = openmc.ParticleType.NEUTRON,
+        extra_mgxs_types: Sequence[str] | None = None,
     ) -> openmc.mgxs.Library:
         """
         Automatically generate a multi-group cross section libray from a model
@@ -1974,12 +2000,20 @@ class Model:
             Directory to run the simulation in, so as to contain XML files.
         particle_type : openmc.ParticleType, optional
             Particle type for which to generate multigroup cross sections.
+        extra_mgxs_types : Sequence[str], optional
+            Additional arbitrary reaction cross sections to include in the
+            resulting library (e.g., ``["(n,Xt)"]``).
 
         Returns
         -------
         mgxs_lib : openmc.mgxs.Library
             OpenMC MGXS Library object
         """
+
+        extra_mgxs_types = Model._resolve_extra_mgxs_types(extra_mgxs_types)
+        if particle_type == openmc.ParticleType.PHOTON and extra_mgxs_types:
+            raise ValueError(
+                'extra_mgxs_types are not supported for photon MGXS.')
 
         # Initialize MGXS library with a finished OpenMC geometry object
         mgxs_lib = openmc.mgxs.Library(model.geometry)
@@ -2007,6 +2041,11 @@ class Model:
                 'consistent nu-scatter matrix', 'multiplicity matrix', 'chi',
                 'kappa-fission'
             ]
+
+        if extra_mgxs_types:
+            mgxs_types = list(mgxs_lib.mgxs_types)
+            mgxs_types.extend(extra_mgxs_types)
+            mgxs_lib.mgxs_types = mgxs_types
 
         # Specify a "material" domain type for the cross section tally filters
         mgxs_lib.domain_type = "material"
@@ -2138,6 +2177,7 @@ class Model:
         source: openmc.IndependentSource,
         temperature: float | None = None,
         particle_type: openmc.ParticleType = openmc.ParticleType.NEUTRON,
+        extra_mgxs_types: Sequence[str] | None = None,
     ) -> openmc.XSdata:
         """Generate a single MGXS set for one material, where the geometry is an
         infinite medium composed of that material at an isothermal temperature value.
@@ -2163,6 +2203,8 @@ class Model:
             defaults to the temperature in the material.
         particle_type : openmc.ParticleType, optional
             Particle type for which to generate multigroup cross sections.
+        extra_mgxs_types : Sequence[str], optional
+            Additional arbitrary reaction cross sections to include.
 
         Returns
         -------
@@ -2191,7 +2233,8 @@ class Model:
 
         # Generate MGXS
         mgxs_lib = Model._auto_generate_mgxs_lib(
-            model, groups, correction, directory, particle_type)
+            model, groups, correction, directory, particle_type,
+            extra_mgxs_types=extra_mgxs_types)
 
         if temperature is not None:
             return mgxs_lib.get_xsdata(domain=material, xsdata_name=name,
@@ -2209,6 +2252,7 @@ class Model:
         source_energy: openmc.stats.Univariate | None = None,
         temperatures: Sequence[float] | None = None,
         particle_type: openmc.ParticleType = openmc.ParticleType.NEUTRON,
+        extra_mgxs_types: Sequence[str] | None = None,
     ) -> None:
         """Generate a MGXS library by running multiple OpenMC simulations, each
         representing an infinite medium simulation of a single isolated
@@ -2256,6 +2300,8 @@ class Model:
             section generation.
         particle_type : openmc.ParticleType, optional
             Particle type for which to generate multigroup cross sections.
+        extra_mgxs_types : Sequence[str], optional
+            Additional arbitrary reaction cross sections to include.
         """
 
         src = self._create_mgxs_sources(
@@ -2276,6 +2322,7 @@ class Model:
                     directory,
                     src,
                     particle_type=particle_type,
+                    extra_mgxs_types=extra_mgxs_types,
                 )
                 mgxs_sets.append(xs_data)
 
@@ -2300,6 +2347,7 @@ class Model:
                         src,
                         temperature,
                         particle_type,
+                        extra_mgxs_types=extra_mgxs_types,
                     )
                     raw_mgxs_sets[temperature].append(xs_data)
 
@@ -2403,6 +2451,7 @@ class Model:
         source: openmc.IndependentSource,
         temperature: float | None = None,
         particle_type: openmc.ParticleType = openmc.ParticleType.NEUTRON,
+        extra_mgxs_types: Sequence[str] | None = None,
     ) -> dict[str, openmc.XSdata]:
         """Generate MGXS assuming a stochastic "sandwich" of materials in a layered
         slab geometry. If a temperature is specified, all materials in the slab have
@@ -2429,6 +2478,8 @@ class Model:
             slab. If not specified, defaults to the temperature in the materials.
         particle_type : openmc.ParticleType, optional
             Particle type for which to generate multigroup cross sections.
+        extra_mgxs_types : Sequence[str], optional
+            Additional arbitrary reaction cross sections to include.
 
         Returns
         -------
@@ -2450,7 +2501,8 @@ class Model:
 
         # Generate MGXS
         mgxs_lib = Model._auto_generate_mgxs_lib(
-            model, groups, correction, directory, particle_type)
+            model, groups, correction, directory, particle_type,
+            extra_mgxs_types=extra_mgxs_types)
 
         # Fetch all of the isothermal results.
         if temperature is not None:
@@ -2475,6 +2527,7 @@ class Model:
         source_energy: openmc.stats.Univariate | None = None,
         temperatures: Sequence[float] | None = None,
         particle_type: openmc.ParticleType = openmc.ParticleType.NEUTRON,
+        extra_mgxs_types: Sequence[str] | None = None,
     ) -> None:
         """Generate MGXS assuming a stochastic "sandwich" of materials in a layered
         slab geometry. While geometry-specific spatial shielding effects are not
@@ -2525,6 +2578,8 @@ class Model:
             section generation.
         particle_type : openmc.ParticleType, optional
             Particle type for which to generate multigroup cross sections.
+        extra_mgxs_types : Sequence[str], optional
+            Additional arbitrary reaction cross sections to include.
         """
 
         # Stochastic slab geometry
@@ -2547,6 +2602,7 @@ class Model:
                 directory,
                 src,
                 particle_type=particle_type,
+                extra_mgxs_types=extra_mgxs_types,
             ).values()
 
             # Write the file to disk.
@@ -2568,6 +2624,7 @@ class Model:
                     src,
                     temperature,
                     particle_type,
+                    extra_mgxs_types=extra_mgxs_types,
                 )
 
             # Unpack the isothermal XSData objects and build a single XSData object per material.
@@ -2594,6 +2651,7 @@ class Model:
         directory: PathLike,
         temperature: float | None = None,
         particle_type: openmc.ParticleType = openmc.ParticleType.NEUTRON,
+        extra_mgxs_types: Sequence[str] | None = None,
     ) -> dict[str, openmc.XSdata]:
         """Generate a material-wise MGXS library for the model by running the
         original continuous energy OpenMC simulation. If a temperature is
@@ -2622,6 +2680,8 @@ class Model:
             materials.
         particle_type : openmc.ParticleType, optional
             Particle type for which to generate multigroup cross sections.
+        extra_mgxs_types : Sequence[str], optional
+            Additional arbitrary reaction cross sections to include.
 
         Returns
         -------
@@ -2640,7 +2700,8 @@ class Model:
 
         # Generate MGXS
         mgxs_lib = Model._auto_generate_mgxs_lib(
-            model, groups, correction, directory, particle_type)
+            model, groups, correction, directory, particle_type,
+            extra_mgxs_types=extra_mgxs_types)
 
         # Fetch all of the isothermal results.
         if temperature is not None:
@@ -2664,6 +2725,7 @@ class Model:
         directory: PathLike,
         temperatures: Sequence[float] | None = None,
         particle_type: openmc.ParticleType = openmc.ParticleType.NEUTRON,
+        extra_mgxs_types: Sequence[str] | None = None,
     ) -> None:
         """Generate a material-wise MGXS library for the model by running the
         original continuous energy OpenMC simulation of the full material
@@ -2694,11 +2756,14 @@ class Model:
             section generation.
         particle_type : openmc.ParticleType, optional
             Particle type for which to generate multigroup cross sections.
+        extra_mgxs_types : Sequence[str], optional
+            Additional arbitrary reaction cross sections to include.
         """
         if temperatures is None:
             mgxs_sets = Model._isothermal_materialwise_mgxs(
                 self, groups, settings, correction, directory,
-                particle_type=particle_type).values()
+                particle_type=particle_type,
+                extra_mgxs_types=extra_mgxs_types).values()
 
             # Write the file to disk.
             mgxs_file = openmc.MGXSLibrary(
@@ -2712,7 +2777,7 @@ class Model:
             for temperature in temperatures:
                 raw_mgxs_sets[temperature] = Model._isothermal_materialwise_mgxs(
                     self, groups, settings, correction, directory, temperature,
-                    particle_type)
+                    particle_type, extra_mgxs_types=extra_mgxs_types)
 
             # Unpack the isothermal XSData objects and build a single XSData object per material.
             mgxs_sets = []
@@ -2741,6 +2806,7 @@ class Model:
         temperatures: Sequence[float] | None = None,
         temperature_settings: dict | None = None,
         particle_type: str | openmc.ParticleType | None = None,
+        extra_mgxs_types: Sequence[str] | None = None,
         **kwargs,
     ):
         """Convert all materials from continuous energy to multigroup.
@@ -2808,6 +2874,11 @@ class Model:
             cannot be inferred, the default is neutron. Material-wise photon
             generation requires independent photon sources in the generation
             settings.
+        extra_mgxs_types : Sequence[str], optional
+            Additional arbitrary reaction cross sections to include in the
+            generated MGXS library (e.g., ``["(n,Xt)", "(n,2n) matrix"]``).
+            These are stored under the optional ``reactions`` subgroup of each
+            temperature group in ``mgxs.h5``. Not supported for photon data.
         **kwargs
             :class:`openmc.Settings` attributes used to customize the continuous
             energy simulation(s) that generate the MGXS library. Only the
@@ -2874,6 +2945,11 @@ class Model:
             if correction is not None:
                 raise ValueError('Photon multigroup conversion does not '
                                  'support transport corrections.')
+
+        extra_mgxs_types = self._resolve_extra_mgxs_types(extra_mgxs_types)
+        if particle_type == openmc.ParticleType.PHOTON and extra_mgxs_types:
+            raise ValueError(
+                'extra_mgxs_types are not supported for photon MGXS.')
 
         # Keyword arguments are Settings attributes applied as overrides on
         # the generation defaults
@@ -3042,15 +3118,17 @@ class Model:
                 if method == "infinite_medium":
                     self._generate_infinite_medium_mgxs(
                         groups, settings, mgxs_path, correction, tmpdir,
-                        source_energy, temperatures, particle_type)
+                        source_energy, temperatures, particle_type,
+                        extra_mgxs_types)
                 elif method == "material_wise":
                     self._generate_material_wise_mgxs(
                         groups, settings, mgxs_path, correction, tmpdir,
-                        temperatures, particle_type)
+                        temperatures, particle_type, extra_mgxs_types)
                 elif method == "stochastic_slab":
                     self._generate_stochastic_slab_mgxs(
                         groups, settings, mgxs_path, correction, tmpdir,
-                        source_energy, temperatures, particle_type)
+                        source_energy, temperatures, particle_type,
+                        extra_mgxs_types)
                 else:
                     raise ValueError(
                         f'MGXS generation method "{method}" not recognized')

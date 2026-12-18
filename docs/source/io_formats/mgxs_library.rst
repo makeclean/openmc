@@ -183,3 +183,22 @@ Scattering data for the temperature <TTT>K.
              absorption. A group with zero production and zero scattering uses
              a multiplicity of 1. The reader rejects groups where only one of
              production and scattering is positive.
+
+**/<library name>/<TTT>K/reactions/**
+
+Optional subgroup containing additional reaction cross sections for the
+temperature <TTT>K. It is present only when additional reactions were
+requested (for example through :attr:`openmc.mgxs.Library.mgxs_types` or the
+``extra_mgxs_types`` argument of :meth:`openmc.Model.convert_to_multigroup`).
+
+:Datasets: - **<reaction name>** (*double[]*, *double[][][]*, *double[][]*, or
+             *double[][][][]*) -- Group-wise cross section for an additional
+             reaction, named by the reaction or MGXS type (e.g.,
+             ``(n,Xt)`` or ``(n,2n) matrix``). Vector reactions have shape
+             ``[G]`` when `representation` is "isotropic" or
+             ``[polar][azimuthal][G]`` when `representation` is "angle".
+             Matrix reactions have shape ``[G][G']`` or
+             ``[polar][azimuthal][G][G']``. Here "G" is the incoming energy
+             group and "G'" is the outgoing energy group. These datasets are
+             intended for downstream consumers; OpenMC's multi-group transport
+             solver does not use them.

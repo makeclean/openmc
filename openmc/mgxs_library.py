@@ -142,6 +142,10 @@ class XSdata:
         corresponding shapes where "Order" corresponds to the pn scattering
         order, "G" corresponds to incoming energy group, "G'" corresponds to
         outgoing energy group, and "DG" corresponds to delayed group.
+    reactions : dict of str to list of numpy.ndarray
+        Additional temperature-dependent reaction cross sections keyed by
+        reaction/MGXS type name (e.g., ``"(n,Xt)"`` or ``"(n,2n) matrix"``).
+        Each value is a list containing one array per temperature.
 
     Notes
     -----
@@ -204,6 +208,7 @@ class XSdata:
         self._beta = len(temperatures) * [None]
         self._decay_rate = len(temperatures) * [None]
         self._inverse_velocity = len(temperatures) * [None]
+        self._reactions = {}
         self._xs_shapes = None
 
     def __deepcopy__(self, memo):
@@ -242,6 +247,7 @@ class XSdata:
             clone._decay_rate = copy.deepcopy(self._decay_rate, memo)
             clone._inverse_velocity = \
                 copy.deepcopy(self._inverse_velocity, memo)
+            clone._reactions = copy.deepcopy(self._reactions, memo)
             clone._xs_shapes = copy.deepcopy(self._xs_shapes, memo)
 
             memo[id(self)] = clone
@@ -430,6 +436,10 @@ class XSdata:
         return self._inverse_velocity
 
     @property
+    def reactions(self):
+        return self._reactions
+
+    @property
     def num_orders(self):
         if self._order is None:
             raise ValueError('Order has not been set.')
@@ -503,6 +513,8 @@ class XSdata:
         self._beta.append(None)
         self._decay_rate.append(None)
         self._inverse_velocity.append(None)
+        for reaction in self._reactions.values():
+            reaction.append(None)
 
     def _check_temperature(self, temperature):
         check_type('temperature', temperature, Real)
@@ -579,6 +591,11 @@ class XSdata:
 
             if np.all(other.scatter_matrix[other._temperature_index(temp)] != None):
               self.set_scatter_matrix(other.scatter_matrix[other._temperature_index(temp)], temp)
+
+            for reaction, values in other._reactions.items():
+              value = values[other._temperature_index(temp)]
+              if value is not None:
+                self.set_reaction(reaction, value, temp)
 
             if np.all(other.fission[other._temperature_index(temp)] != None):
               self.set_total(other.total[other._temperature_index(temp)], temp)
@@ -1756,6 +1773,103 @@ class XSdata:
         self._inverse_velocity[i] = inverse_velocity.get_xs(
             nuclides=nuclide, xs_type=xs_type, subdomains=subdomain)
 
+    def set_reaction(self, reaction, data, temperature=ROOM_TEMPERATURE_KELVIN):
+        """Set an additional reaction cross section for this XSdata object.
+
+        Parameters
+        ----------
+        reaction : str
+            Name of the reaction or MGXS type (e.g., ``"(n,Xt)"`` or
+            ``"(n,2n) matrix"``).
+        data : numpy.ndarray
+            Group-wise reaction cross section. Vector reactions use the
+            ``[G]`` shape and matrix reactions use the ``[G][G']`` shape (with
+            leading polar/azimuthal dimensions when ``representation`` is
+            ``"angle"``).
+        temperature : float
+            Temperature (in Kelvin) of the data. Defaults to room temperature
+            (294K).
+
+        See also
+        --------
+        XSdata.set_reaction_mgxs()
+        """
+        check_type('reaction', reaction, str)
+        if not reaction:
+            raise ValueError('Reaction name must be a non-empty string.')
+        if '/' in reaction:
+            raise ValueError('Reaction name cannot contain "/".')
+        if reaction in ('kTs', 'scatter_data', 'reactions'):
+            raise ValueError(f'Reaction name "{reaction}" is reserved.')
+        if reaction in openmc.mgxs.MGXS_TYPES + openmc.mgxs.MDGXS_TYPES:
+            raise ValueError(
+                f'Reaction name "{reaction}" is a standard MGXS type and '
+                'cannot be stored as an additional reaction.')
+
+        num_groups = self.energy_groups.num_groups
+        vector_shape = (num_groups,)
+        matrix_shape = (num_groups, num_groups)
+        if reaction in openmc.mgxs.ARBITRARY_VECTOR_TYPES:
+            shapes = [vector_shape]
+        elif (reaction in openmc.mgxs.ARBITRARY_MATRIX_TYPES or
+              reaction.endswith(' matrix')):
+            shapes = [matrix_shape]
+        else:
+            shapes = [vector_shape, matrix_shape]
+        if self.representation == REPRESENTATION_ANGLE:
+            shapes = [(self.num_polar, self.num_azimuthal) + shape
+                      for shape in shapes]
+
+        data = np.asarray(data)
+        check_value('reaction shape', data.shape, shapes)
+        self._check_temperature(temperature)
+
+        i = self._temperature_index(temperature)
+        if reaction not in self._reactions:
+            self._reactions[reaction] = len(self.temperatures) * [None]
+        self._reactions[reaction][i] = data
+
+    def set_reaction_mgxs(self, reaction, mgxs,
+                          temperature=ROOM_TEMPERATURE_KELVIN, nuclide='total',
+                          xs_type='macro', subdomain=None):
+        """Set an additional reaction cross section from an MGXS object.
+
+        Parameters
+        ----------
+        reaction : str
+            Name of the reaction or MGXS type (e.g., ``"(n,Xt)"``).
+        mgxs : openmc.mgxs.MGXS
+            MGXS object containing the reaction cross section for the domain
+            of interest.
+        temperature : float
+            Temperature (in Kelvin) of the data. Defaults to room temperature
+            (294K).
+        nuclide : str
+            Individual nuclide (or 'total' if obtaining material-wise data)
+            to gather data for. Defaults to 'total'.
+        xs_type : {'macro', 'micro'}
+            Provide the macro or micro cross section in units of cm^-1 or
+            barns. Defaults to 'macro'.
+        subdomain : iterable of int
+            If the MGXS contains a mesh domain type, the subdomain parameter
+            specifies which mesh cell (i.e., [i, j, k] index) to use.
+
+        See also
+        --------
+        openmc.mgxs.Library.create_mg_library()
+        openmc.mgxs.Library.get_xsdata()
+        """
+        check_type('mgxs', mgxs, openmc.mgxs.MGXS)
+        check_value('energy_groups', mgxs.energy_groups,
+                    [self.energy_groups])
+        check_value('domain_type', mgxs.domain_type,
+                    openmc.mgxs.DOMAIN_TYPES)
+        self._check_temperature(temperature)
+
+        data = mgxs.get_xs(nuclides=nuclide, xs_type=xs_type,
+                           subdomains=subdomain)
+        self.set_reaction(reaction, data, temperature)
+
     def convert_representation(self, target_representation, num_polar=None,
                                num_azimuthal=None):
         """Produce a new XSdata object with the same data, but converted to the
@@ -1852,6 +1966,19 @@ class XSdata:
 
                     setter = getattr(xsdata, 'set_' + xs)
                     setter(new_data, temp)
+
+            for reaction, values in self._reactions.items():
+                orig_data = values[i]
+                if orig_data is None:
+                    continue
+
+                if target_representation == 'isotropic':
+                    new_data = orig_data.mean(axis=(0, 1))
+                elif target_representation == REPRESENTATION_ANGLE:
+                    new_shape = (num_polar, num_azimuthal) + orig_data.shape
+                    new_data = np.resize(orig_data, new_shape)
+
+                xsdata.set_reaction(reaction, new_data, temp)
 
         return xsdata
 
@@ -2216,6 +2343,17 @@ class XSdata:
                 xs_grp.create_dataset("inverse-velocity",
                                       data=self._inverse_velocity[i])
 
+            # Add any additional reaction cross sections
+            reactions = {
+                reaction: values[i]
+                for reaction, values in self._reactions.items()
+                if values[i] is not None
+            }
+            if reactions:
+                rxn_grp = xs_grp.create_group('reactions')
+                for reaction, data in reactions.items():
+                    rxn_grp.create_dataset(reaction, data=data)
+
     @classmethod
     def from_hdf5(cls, group, name, energy_groups, num_delayed_groups):
         """Generate XSdata object from an HDF5 group
@@ -2350,6 +2488,11 @@ class XSdata:
                                         flat_mult[flat_index]
                                 flat_index += 1
                 data.set_multiplicity_matrix(mult_matrix, float_temp)
+
+            # Read any additional reaction cross sections
+            if 'reactions' in temperature_group:
+                for reaction, dataset in temperature_group['reactions'].items():
+                    data.set_reaction(reaction, dataset[()], float_temp)
 
         return data
 
