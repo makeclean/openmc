@@ -232,6 +232,26 @@ def test_xsdata_reaction_convert_representation():
         isotropic.reactions['(n,2n) matrix'][0], matrix)
 
 
+def test_extra_reaction_flux_weighted_reaction_rate_from_hdf5(
+        run_in_tmpdir):
+    xsdata, groups = _filled_xsdata(name='mat')
+    reaction_xs = np.array([0.5, 0.25])
+    xsdata.set_reaction('(n,Xt)', reaction_xs)
+
+    library = openmc.MGXSLibrary(groups)
+    library.add_xsdata(xsdata)
+    library.export_to_hdf5('mgxs.h5')
+
+    loaded = openmc.MGXSLibrary.from_hdf5('mgxs.h5').xsdatas[0]
+    loaded_reaction_xs = loaded.reactions['(n,Xt)'][0]
+    np.testing.assert_allclose(loaded_reaction_xs, reaction_xs)
+
+    flux = np.array([4.0, 2.0])
+    reaction_rate = np.sum(flux * loaded_reaction_xs)
+    assert reaction_rate == pytest.approx(4.0 * 0.5 + 2.0 * 0.25)
+    assert reaction_rate / np.sum(flux) == pytest.approx(2.5 / 6.0)
+
+
 def test_xsdata_reaction_hdf5_roundtrip(run_in_tmpdir):
     temperatures = [294.0, 600.0]
     xsdata, groups = _filled_xsdata(temperatures=temperatures)
